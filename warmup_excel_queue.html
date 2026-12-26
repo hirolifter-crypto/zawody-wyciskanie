@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ekran Rozgrzewkowy – HiroLifter</title>
+<style>
+*{box-sizing:border-box}
+body{background:#111;color:#fff;font-family:Arial,sans-serif;margin:0;padding:18px}
+h1{text-align:center;font-size:clamp(28px,4vw,48px);margin:8px 0 22px}
+.main{border:4px solid #c62828;background:#1a0000;padding:18px;margin:0 auto 26px;text-align:center;max-width:1400px;min-height:180px}
+.main-title{color:#ff5252;font-size:clamp(22px,3vw,36px);font-weight:bold}
+.main-name{font-size:clamp(34px,5vw,58px);font-weight:bold;margin:10px 0}
+.main-weight{font-size:clamp(48px,7vw,76px);color:gold;font-weight:bold}
+.main-info{font-size:clamp(18px,2.5vw,28px);margin:5px}
+.timer{font-size:clamp(42px,6vw,72px);color:#00e676;font-weight:bold}
+.section{max-width:1400px;margin:0 auto 26px;background:#1b1b1b;border:1px solid #444;border-radius:8px;padding:16px}
+.section-title{font-size:clamp(24px,3vw,34px);color:#ff9800;font-weight:bold;margin:0 0 14px}
+.help{color:#ccc;font-size:16px;line-height:1.45}
+textarea{width:100%;min-height:150px;background:#080808;color:#fff;border:1px solid #666;border-radius:5px;padding:12px;font:16px/1.45 Consolas,monospace;resize:vertical}
+.controls{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+button{border:0;border-radius:5px;padding:11px 16px;font-weight:bold;font-size:15px;cursor:pointer}
+.primary{background:#168a45;color:#fff}
+.secondary{background:#1769aa;color:#fff}
+.danger{background:#a82222;color:#fff}
+.neutral{background:#555;color:#fff}
+.status{min-height:24px;color:#ffd54f;margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:clamp(15px,1.8vw,22px);margin-top:10px}
+th,td{border:1px solid #555;padding:10px;text-align:center}
+th{background:#ff9800;color:#111}
+tbody tr:nth-child(even){background:#252525}
+.weight-cell{color:#00e676;font-weight:bold}
+.empty{color:#aaa;text-align:center;padding:20px}
+.small{font-size:14px;color:#bbb}
+@media(max-width:700px){body{padding:8px}.section{padding:10px}th,td{padding:7px}}
+</style>
+</head>
+<body>
+<h1>EKRAN ROZGRZEWKOWY</h1>
+
+<div class="main" id="main">Oczekiwanie na dane z panelu sędziowskiego…</div>
+
+<section class="section">
+  <div class="section-title">WŁASNA KOLEJKA ROZGRZEWKOWA – IMPORT Z EXCELA</div>
+  <p class="help">
+    W Excelu przygotuj kolumny w kolejności: <b>Zawodnik | Klub | Ciężar | Próba</b>.
+    Zaznacz wiersze z danymi (możesz zaznaczyć także nagłówek), skopiuj <b>Ctrl+C</b>,
+    kliknij poniższe pole i wklej <b>Ctrl+V</b>. Każdy zawodnik powinien być w osobnym wierszu.
+    Możesz też wpisać dane ręcznie. Ciężary wpisuj w kg.
+  </p>
+  <textarea id="excelInput" placeholder="Zawodnik&#9;Klub&#9;Ciężar&#9;Próba&#10;Jan Kowalski&#9;KS Hermes Pieńsk&#9;60&#9;1&#10;Adam Nowak&#9;KS Hermes Pieńsk&#9;70&#9;1"></textarea>
+  <div class="controls">
+    <button class="primary" onclick="importPastedRows()">Wczytaj kolejkę</button>
+    <button class="secondary" onclick="addBlankRow()">Dodaj pusty wiersz</button>
+    <button class="neutral" onclick="exportQueueCsv()">Zapisz kolejkę CSV</button>
+    <button class="danger" onclick="clearManualQueue()">Wyczyść kolejkę</button>
+  </div>
+  <div id="importStatus" class="status"></div>
+  <div class="small">Wczytana kolejka zapisuje się automatycznie w tej przeglądarce. Nie zmienia danych panelu sędziowskiego.</div>
+</section>
+
+<section class="section">
+  <div class="section-title">KOLEJKA ROZGRZEWKOWA – Z EXCELA</div>
+  <table>
+    <thead><tr><th>#</th><th>Zawodnik</th><th>Klub</th><th>Ciężar</th><th>Próba</th><th>Usuń</th></tr></thead>
+    <tbody id="manualQueue"><tr><td colspan="6" class="empty">Brak wczytanych zawodników.</td></tr></tbody>
+  </table>
+</section>
+
+<section class="section">
+  <div class="section-title">KOLEJKA Z PANELU SĘDZIOWSKIEGO</div>
+  <table>
+    <thead><tr><th>#</th><th>Zawodnik</th><th>Klub</th><th>Ciężar</th><th>Próba</th></tr></thead>
+    <tbody id="liveQueue"><tr><td colspan="5" class="empty">Oczekiwanie na dane z panelu…</td></tr></tbody>
+  </table>
+</section>
+
+<script>
+const MANUAL_KEY = "hirolifter_warmup_queue";
+
+function safeRead(key){
+  try { return JSON.parse(localStorage.getItem(key) || "null"); }
+  catch(e){ return null; }
+}
+function getManualQueue(){
+  const q = safeRead(MANUAL_KEY);
+  return Array.isArray(q) ? q : [];
+}
+function saveManualQueue(q){
+  localStorage.setItem(MANUAL_KEY, JSON.stringify(q));
+}
+function cleanCell(v){ return String(v ?? "").trim(); }
+
+function importPastedRows(){
+  const raw = document.getElementById("excelInput").value.trim();
+  const status = document.getElementById("importStatus");
+  if(!raw){ status.textContent = "Wklej najpierw dane z Excela."; return; }
+
+  const lines = raw.split(/\r?\n/).filter(line => line.trim() !== "");
+  const rows = [];
+  for(let i=0;i<lines.length;i++){
+    const cells = lines[i].split("\t");
+    // Obsługa także pliku/tekstu rozdzielonego średnikiem lub przecinkiem.
+    const cols = cells.length > 1 ? cells : lines[i].split(/[;,]/);
+    const name = cleanCell(cols[0]);
+    const club = cleanCell(cols[1]);
+    const weight = cleanCell(cols[2]);
+    const attempt = cleanCell(cols[3]);
+
+    if(i===0 && /zawodnik|nazwisko|imię/i.test(name) && /ciężar|ciezar|waga/i.test(weight)) continue;
+    if(!name && !club && !weight && !attempt) continue;
+    if(!name && !weight) continue;
+
+    rows.push({
+      name,
+      club,
+      weight,
+      attempt: attempt || "1"
+    });
+  }
+
+  if(!rows.length){ status.textContent = "Nie znaleziono wierszy z zawodnikiem lub ciężarem. Sprawdź układ kolumn."; return; }
+  saveManualQueue(rows);
+  renderManualQueue();
+  status.textContent = "Wczytano " + rows.length + " pozycji do kolejki rozgrzewkowej.";
+}
+
+function addBlankRow(){
+  const q = getManualQueue();
+  q.push({name:"",club:"",weight:"",attempt:"1"});
+  saveManualQueue(q);
+  renderManualQueue();
+}
+function updateManualCell(index, field, value){
+  const q = getManualQueue();
+  if(!q[index]) return;
+  q[index][field] = value;
+  saveManualQueue(q);
+}
+function removeManualRow(index){
+  const q = getManualQueue();
+  q.splice(index,1);
+  saveManualQueue(q);
+  renderManualQueue();
+}
+function clearManualQueue(){
+  if(!confirm("Czy na pewno wyczyścić własną kolejkę rozgrzewkową?")) return;
+  localStorage.removeItem(MANUAL_KEY);
+  document.getElementById("excelInput").value = "";
+  document.getElementById("importStatus").textContent = "Kolejka została wyczyszczona.";
+  renderManualQueue();
+}
+function renderManualQueue(){
+  const q = getManualQueue();
+  const body = document.getElementById("manualQueue");
+  if(!q.length){
+    body.innerHTML = '<tr><td colspan="6" class="empty">Brak wczytanych zawodników.</td></tr>';
+    return;
+  }
+  body.innerHTML = q.map((r,i)=>`
+    <tr>
+      <td>${i+1}</td>
+      <td><input aria-label="Zawodnik" value="${escapeHtml(r.name)}" onchange="updateManualCell(${i},'name',this.value)"></td>
+      <td><input aria-label="Klub" value="${escapeHtml(r.club)}" onchange="updateManualCell(${i},'club',this.value)"></td>
+      <td><input aria-label="Ciężar" value="${escapeHtml(r.weight)}" onchange="updateManualCell(${i},'weight',this.value)"></td>
+      <td><input aria-label="Próba" value="${escapeHtml(r.attempt)}" onchange="updateManualCell(${i},'attempt',this.value)"></td>
+      <td><button class="danger" onclick="removeManualRow(${i})">Usuń</button></td>
+    </tr>`).join("");
+  body.querySelectorAll("input").forEach(el=>{
+    el.style.width="min(100%,180px)";
+    el.style.padding="7px";
+    el.style.background="#090909";
+    el.style.color="#fff";
+    el.style.border="1px solid #666";
+  });
+}
+function escapeHtml(v){
+  return String(v ?? "").replace(/[&<>"']/g, ch => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  })[ch]);
+}
+function exportQueueCsv(){
+  const q = getManualQueue();
+  if(!q.length){ document.getElementById("importStatus").textContent="Kolejka jest pusta."; return; }
+  const rows = [["Zawodnik","Klub","Ciężar","Próba"], ...q.map(r=>[r.name,r.club,r.weight,r.attempt])];
+  const csv = "\uFEFF" + rows.map(row=>row.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\r\n");
+  const blob = new Blob([csv],{type:"text/csv;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href=url; a.download="kolejka_rozgrzewkowa.csv"; a.click();
+  URL.revokeObjectURL(url);
+}
+
+function renderLive(){
+  const data = safeRead("live");
+  const timerData = safeRead("timer");
+  const main = document.getElementById("main");
+  const body = document.getElementById("liveQueue");
+
+  if(!data){
+    main.innerHTML = '<div class="main-title">BRAK DANYCH Z PANELU SĘDZIOWSKIEGO</div><div class="main-info">Własną kolejkę rozgrzewkową możesz nadal wczytać z Excela powyżej.</div>';
+    body.innerHTML = '<tr><td colspan="5" class="empty">Panel sędziowski nie udostępnia obecnie danych.</td></tr>';
+    return;
+  }
+
+  const q = Array.isArray(data.queue) ? data.queue : [];
+  const round = Number.isInteger(data.currentRound) ? data.currentRound : 0;
+  const index = Number.isInteger(data.currentIndex) ? data.currentIndex : 0;
+  const current = q[index] || q[0];
+
+  if(!current){
+    main.innerHTML = '<div class="main-title">BRAK ZAWODNIKÓW W PANELU</div>';
+    body.innerHTML = '<tr><td colspan="5" class="empty">Brak zawodników w kolejce panelu.</td></tr>';
+    return;
+  }
+
+  const attempt = current.attempts && current.attempts[round] ? current.attempts[round] : {};
+  const timer = timerData && timerData.value != null ? timerData.value : 60;
+  const groupLabels = ["PRZYSIAD","WYCISKANIE","MARTWY CIĄG","TOTAL"];
+  const group = Number.isInteger(data.currentGroup) ? data.currentGroup : 0;
+
+  main.innerHTML = `
+    <div class="main-title">AKTUALNIE NA POMOŚCIE</div>
+    <div class="main-name">${escapeHtml(current.name || "")}</div>
+    <div class="main-weight">${escapeHtml(attempt.w ?? "")} KG</div>
+    <div class="main-info">${escapeHtml(current.club || "")}</div>
+    <div class="main-info">${escapeHtml(current.category || "")}</div>
+    <div class="main-info">${escapeHtml(groupLabels[group] || ("GRUPA " + (group+1)))} | PRÓBA ${round+1}</div>
+    <div class="timer">${escapeHtml(timer)}s</div>`;
+
+  const rest = q.slice(index+1);
+  if(!rest.length){
+    body.innerHTML = '<tr><td colspan="5" class="empty">Brak kolejnych zawodników w kolejce panelu.</td></tr>';
+  } else {
+    body.innerHTML = rest.map((l,i)=>{
+      const a = l.attempts && l.attempts[round] ? l.attempts[round] : {};
+      return `<tr><td>${i+1}</td><td>${escapeHtml(l.name || "")}</td><td>${escapeHtml(l.club || "")}</td><td class="weight-cell">${escapeHtml(a.w ?? "")} KG</td><td>${round+1}</td></tr>`;
+    }).join("");
+  }
+}
+
+renderManualQueue();
+renderLive();
+setInterval(renderLive,1000);
+</script>
+</body>
+</html>
